@@ -5,19 +5,71 @@ import Darwin
 
 enum SystemSettingsFile: String, Codable, CaseIterable, Sendable {
     case footnote
+    case springBoard
     var relativePath: String {
-        "containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/SharedDeviceConfiguration.plist"
+        switch self {
+        case .footnote:
+            return "containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/SharedDeviceConfiguration.plist"
+        case .springBoard:
+            return "mobile/Library/Preferences/SpringBoard.plist"
+        }
     }
 }
 
 enum SystemSetting: String, CaseIterable, Identifiable, Codable, Sendable {
     case lockScreenText
+    case newSpotlight
+    case cornerPocket
     var id: String { rawValue }
-    var title: String { "Lock Screen Text" }
-    var detail: String { "Add your own text at the bottom of the Lock Screen." }
-    var file: SystemSettingsFile { .footnote }
+
+    /// Whether this setting is a boolean toggle (renders a Toggle) instead of a text field.
+    var isToggle: Bool {
+        switch self {
+        case .newSpotlight, .cornerPocket: return true
+        case .lockScreenText: return false
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .lockScreenText: return "Lock Screen Text"
+        case .newSpotlight: return "新聚焦搜索（Search or Ask）"
+        case .cornerPocket: return "CornerPocket 通知动效"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .lockScreenText: return "Add your own text at the bottom of the Lock Screen."
+        case .newSpotlight: return "强制开启 iOS 27 的新聚焦搜索（Search or Ask）界面。修改后需重启设备生效。"
+        case .cornerPocket: return "开启通知中心从左上角展开的 Liquid Glass 动效，需配合新聚焦搜索。修改后需重启设备生效。"
+        }
+    }
+
+    var file: SystemSettingsFile {
+        switch self {
+        case .lockScreenText: return .footnote
+        case .newSpotlight, .cornerPocket: return .springBoard
+        }
+    }
+
     // This configuration-profiles System Group is accessible on iOS 27.
-    var key: String { "LockScreenFootnote" }
+    var key: String {
+        switch self {
+        case .lockScreenText: return "LockScreenFootnote"
+        case .newSpotlight: return "NewSpotlight"
+        case .cornerPocket: return "CornerPocket"
+        }
+    }
+
+    /// SpringBoard feature flags are nested dictionaries: `Key -> { Enabled = <bool> }`.
+    /// For those, the value type is a sub-dictionary instead of a plain scalar.
+    var writesNestedEnabledDictionary: Bool {
+        switch self {
+        case .newSpotlight, .cornerPocket: return true
+        case .lockScreenText: return false
+        }
+    }
 }
 
 struct SystemPreferenceValue: Codable, Equatable, Sendable {
@@ -40,10 +92,17 @@ struct SystemPreferenceValue: Codable, Equatable, Sendable {
         if let value = value as? String { return value.isEmpty ? NSLocalizedString("Empty", comment: "") : value }
         return NSLocalizedString("System Default", comment: "")
     }
+
+    /// For SpringBoard feature flags the stored value is `{ Enabled = <bool> }`.
+    /// Returns the current Enabled state, or nil when absent / not a dictionary.
+    var enabledFlag: Bool? {
+        guard let value = try? decoded() as? [String: Any] else { return nil }
+        return value["Enabled"] as? Bool
+    }
 }
 
 enum SystemSettingAction: Sendable {
-    case text(String), restore
+    case text(String), bool(Bool), restore
 }
 
 struct SystemSettingsSnapshot: Sendable {
@@ -210,6 +269,11 @@ actor SystemSettingsStore {
                             throw GestaltFailure("Use a single line of up to 256 characters.")
                         }
                         desired = try SystemPreferenceValue(value)
+                    case .bool(let enabled):
+                        guard setting.writesNestedEnabledDictionary else {
+                            throw GestaltFailure("This setting is not a boolean toggle.")
+                        }
+                        desired = try SystemPreferenceValue(["Enabled": enabled])
                     case .restore:
                         guard let original = saved.originals[setting] else { throw GestaltFailure("Original values could not be read. No system changes were made.") }
                         desired = original

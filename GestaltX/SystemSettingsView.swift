@@ -38,6 +38,16 @@ final class SystemSettingsModel: ObservableObject {
             staged.removeValue(forKey: .lockScreenText)
         } else { staged[.lockScreenText] = .text(text) }
     }
+    func boolValue(_ setting: SystemSetting) -> Bool {
+        snapshot?.values[setting]?.enabledFlag ?? false
+    }
+    func stageBool(_ enabled: Bool, for setting: SystemSetting) {
+        guard !isBusy, setting.isToggle, snapshot?.values[setting] != nil else { return }
+        let current = snapshot?.values[setting]?.enabledFlag ?? false
+        if enabled == current {
+            staged.removeValue(forKey: setting)
+        } else { staged[setting] = .bool(enabled) }
+    }
     private func accept(_ value: SystemSettingsSnapshot, clearing settings: Set<SystemSetting>) {
         snapshot = value
         for setting in settings { staged.removeValue(forKey: setting) }
@@ -67,7 +77,7 @@ final class SystemSettingsModel: ObservableObject {
         do {
             let updated = try await store.apply(changes, expected: before)
             accept(updated, clearing: Set(changes.keys))
-            message = L("Lock screen text updated.")
+            message = L("Settings updated. Restart the device to apply.")
         } catch {
             message = error.localizedDescription
             if let updated = try? await store.load() { snapshot = updated }
@@ -93,12 +103,25 @@ struct SystemSettingsView: View {
                 ForEach(SystemSetting.allCases) { setting in
                     VStack(alignment: .leading, spacing: 8) {
                         if let value = model.snapshot?.values[setting] {
-                            Text(L(setting.title))
-                            TextField(L("Your lock screen text"), text: Binding(get: { model.lockScreenText }, set: model.stageText))
-                                .accessibilityIdentifier("system-lock-screen-text")
-                            Text(L(setting.detail)).font(.caption).foregroundStyle(.secondary)
-                            Text(L("Current Value") + ": " + value.display)
-                                .lineLimit(3).font(.caption).foregroundStyle(.secondary)
+                            if setting.isToggle {
+                                Toggle(isOn: Binding(
+                                    get: { model.boolValue(setting) },
+                                    set: { model.stageBool($0, for: setting) }
+                                )) {
+                                    Text(L(setting.title))
+                                }
+                                .accessibilityIdentifier("system-toggle-\(setting.rawValue)")
+                                Text(L(setting.detail)).font(.caption).foregroundStyle(.secondary)
+                                Text(L("Current Value") + ": " + (value.enabledFlag == true ? L("On") : L("Off")))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text(L(setting.title))
+                                TextField(L("Your lock screen text"), text: Binding(get: { model.lockScreenText }, set: model.stageText))
+                                    .accessibilityIdentifier("system-lock-screen-text")
+                                Text(L(setting.detail)).font(.caption).foregroundStyle(.secondary)
+                                Text(L("Current Value") + ": " + value.display)
+                                    .lineLimit(3).font(.caption).foregroundStyle(.secondary)
+                            }
                         } else {
                             LabeledContent(L(setting.title), value: L(model.snapshot == nil ? "Not Loaded" : "Unavailable"))
                             if let error = model.snapshot?.errors[setting.file] {
